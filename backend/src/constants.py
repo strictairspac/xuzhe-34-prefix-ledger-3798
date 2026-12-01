@@ -18,6 +18,9 @@ class Action(StrEnum):
     NEW_INPUT = "input.created"
     QUEUE = "run.queued"
     COMPLETE = "run.finished"
+    MIGRATE = "evidence.migrated"
+    PURGE = "run.purged"
+    RECLAIM = "evidence.reclaimed"
 
 
 WRITERS = frozenset({Role.ADMIN, Role.OPERATOR})

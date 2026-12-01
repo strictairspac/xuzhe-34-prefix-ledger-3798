@@ -144,11 +144,36 @@ API 网关 `http://127.0.0.1:18273`。直接后端端口为 `19273`，数据库�
 
 - `backend/src/domain/` 包含业务规格、输入、样本和机制实现。
 - `backend/src/routes/`、`services/`、`repositories/` 对应接口、执行和存取。
-- `backend/src/models.py` 定义用户、批次、任务、运行证据与审计表。
+- `backend/src/models.py` 定义用户、批次、任务、内容寻址证据与审计表。
 - `backend/src/constants.py` 和 OpenAPI 定义角色与运行状态。任务状态依次为 queued、running、succeeded 或 failed。
 - `.env.example` 包含回环端口、数据库驱动、Redis 地址、JWT 与 seed 配置。
 - 开发时可以用 `docker compose up -d --build backend worker` 单独迭代 Python 服务。BI 或其他下游可读取导出的 JSON。
 - 停止并清除本次演示数据使用 `docker compose down -v --remove-orphans`。
+
+## 证据留证、迁移与月底清理
+
+运行证据按内容寻址归并：相同内容（同一 SHA-256 校验值）在 `evidence_blobs`
+只存一份 JSON；各张领样单在 `run_evidence` 中保留自己的原单号与校验值引用。
+blob 写入与引用登记在同一事务提交，单一旦签发成功即可读到证据。
+
+| 作业 | 命令（容器内 `/app`） | 说明 |
+|---|---|---|
+| 在线迁移旧库 | `python -m scripts.migrate_evidence --batch-size 200` | 旧版内嵌证据逐批归并到 blob；迁移期间签发与回读照常，进度断点存于 `retention_jobs`，中断后重跑自动续跑且不重复存储 |
+| 回收旧列 | `python -m scripts.migrate_evidence --drop-column-only` | 全部迁移完成后删除内嵌 `evidence` 列并补 blob 外键；可安全重复执行 |
+| 月底清理 | `python -m scripts.purge_evidence --before-date 2026-11-30` | 删除该日期（UTC 零点）前签发的单（之后不再提供证据，详情与导出返回 404），并回收无任何单引用的 blob |
+| 仅回收 | `python -m scripts.purge_evidence --reclaim-only` | 不删单，只回收当前无引用证据；随时可重复执行 |
+| 查看状态 | 两个脚本均支持 `--status` | 输出作业断点与 blob/引用/单计数 |
+
+要点：
+
+- **在线迁移**：启动时自动把旧内嵌列放宽为可空并补索引；迁移窗口内新签发只写
+  `(run_id, checksum)` 引用，不双写；旧单未迁移前仍从内嵌列回读。
+- **续跑与幂等**：blob 用 upsert 去重，引用按单号主键冲突忽略；清理与回收分批
+  提交，按截止日期分别记账，杀进程后重跑从断点继续。
+- **并发安全**：回收固定先锁 blob 行、再加锁确认无引用。清理最后一张旧单与新单
+  同时写入相同证据时，引用先到则 blob 保留，回收先到则签发事务自行重建 blob，
+  两种顺序下新单签发后都能立即读到证据，且不会出现悬空引用。
+- 容器外连库调试时可用 `DB_HOST`、`DB_PORT` 覆盖默认的 `db:3306`。
 
 ## 许可证
 

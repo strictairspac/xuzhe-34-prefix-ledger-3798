@@ -10,12 +10,16 @@ from src.database import engine
 from src.domain.spec import TITLE
 from src.http_support import database_error, request_metadata
 from src.models import metadata
+from src.repositories.evidence import ensure_schema
 from src.routes import auth, batches, runs, system
 
 
 @asynccontextmanager
 async def lifespan(_app):
-    metadata.create_all(engine)
+    with engine.begin() as connection:
+        metadata.create_all(connection)
+        # 旧库则放宽内嵌证据列、补索引，使内容寻址签发路径可直接接管。
+        ensure_schema(connection)
     if SEED_DEMO:
         try:
             seed()

@@ -2,8 +2,9 @@ from sqlalchemy import and_, or_, select
 
 from src.constants import Action, LEASE_MS, MAX_ATTEMPTS, Status
 from src.database import engine
-from src.encoding import checksum, new_id, now_ms
-from src.models import inputs, results, runs
+from src.encoding import new_id, now_ms
+from src.models import inputs, runs
+from src.repositories import evidence as evidence_repo
 from src.repositories.audit import record
 
 
@@ -58,23 +59,36 @@ def finish(run_id: str, claim: str, actor: str, evidence=None, error=None) -> bo
         if connection.execute(statement).rowcount != 1:
             return False
         if error is None:
-            connection.execute(results.insert().values(
-                run_id=run_id, checksum=checksum(evidence), evidence=evidence,
-            ))
+            # blob 归并与引用登记同事务提交：签发成功即可读到证据。
+            evidence_repo.store_evidence(connection, run_id, evidence)
         record(connection, actor, Action.COMPLETE, run_id)
         return True
 
 
+def _attach_evidence(connection, rows: list[dict]) -> list[dict]:
+    run_ids = [row["id"] for row in rows]
+    checksums = evidence_repo.checksum_map(connection, run_ids)
+    payloads = evidence_repo.evidence_map(connection, run_ids)
+    # 迁移窗口内尚未归并的旧单仍以内嵌证据列提供回读（含删列后的缓存自愈）。
+    inline = evidence_repo.legacy_inline_evidence(connection, run_ids)
+    for row in rows:
+        run_id = row["id"]
+        row["checksum"] = checksums.get(run_id)
+        row["evidence"] = payloads.get(run_id, inline.get(run_id))
+    return rows
+
+
 def get_run(run_id: str):
-    query = select(*public, results.c.evidence, results.c.checksum).select_from(
-        runs.outerjoin(results, runs.c.id == results.c.run_id)
-    ).where(runs.c.id == run_id)
+    query = select(*public).where(runs.c.id == run_id)
     with engine.connect() as connection:
         row = connection.execute(query).mappings().first()
-        return dict(row) if row else None
+        if row is None:
+            return None
+        return _attach_evidence(connection, [dict(row)])[0]
 
 
 def list_runs(limit: int, offset: int):
-    results_query = select(*public).order_by(runs.c.created_at_ms.desc(), runs.c.id.desc())
+    query = select(*public).order_by(runs.c.created_at_ms.desc(), runs.c.id.desc())
     with engine.connect() as connection:
-        return [dict(row) for row in connection.execute(results_query.limit(limit).offset(offset)).mappings()]
+        rows = [dict(row) for row in connection.execute(query.limit(limit).offset(offset)).mappings()]
+        return _attach_evidence(connection, rows)

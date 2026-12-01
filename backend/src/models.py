@@ -34,11 +34,32 @@ runs = Table(
     Column("error", Text),
     Index("runs_claim_order", "status", "created_at_ms"),
 )
+# 内容寻址证据：相同内容（同一校验值）只存一份 JSON。
+blobs = Table(
+    "evidence_blobs", metadata,
+    Column("checksum", String(64), primary_key=True),
+    Column("evidence", JSON, nullable=False),
+    Column("created_at_ms", BigInteger, nullable=False),
+)
+# 每张领样单保留自己的原单号与校验值，仅引用归并后的证据。
 results = Table(
     "run_evidence", metadata,
-    Column("run_id", String(36), ForeignKey("runs.id"), primary_key=True),
-    Column("checksum", String(64), nullable=False),
-    Column("evidence", JSON, nullable=False),
+    Column("run_id", String(36), ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True),
+    Column("checksum", String(64), ForeignKey("evidence_blobs.checksum"), nullable=False),
+    Index("run_evidence_checksum_idx", "checksum"),
+)
+# 迁移 / 清理等维护作业的断点台账，保证中断续跑、重试不重复。
+retention_jobs = Table(
+    "retention_jobs", metadata,
+    Column("job", String(32), primary_key=True),
+    Column("state", String(16), nullable=False),
+    Column("cursor", String(36)),
+    Column("processed", Integer, nullable=False, server_default="0"),
+    Column("reclaimed", Integer, nullable=False, server_default="0"),
+    Column("started_at_ms", BigInteger, nullable=False),
+    Column("updated_at_ms", BigInteger, nullable=False),
+    Column("finished_at_ms", BigInteger),
+    Column("summary", JSON),
 )
 audits = Table(
     "audit_events", metadata,
